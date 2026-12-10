@@ -1,0 +1,487 @@
+---
+title: "Do Clean Energy Construction Projects help Small US Communities Grow?"
+format:
+  html:
+    self-contained: true
+    embed-resources: true
+editor_options: 
+  chunk_output_type: console
+execute:
+  error: true
+---
+
+
+```{r, warning=FALSE, message=FALSE}
+library(tidyverse)
+library(jsonlite)
+library(httr)
+library(tidycensus)
+library(janitor)
+library(gt)
+
+clean_fips <- function(x) {
+  x |>
+    as.character() |>
+    str_trim() |>
+    str_remove("\\.0$") |>
+    str_pad(width = 5, side = "left", pad = "0")
+}
+
+clean_county_name <- function(x) {
+  x |>
+    str_to_lower() |>
+    str_remove_all("\\b(county|parish|borough|census area|municipality|city and borough)\\b") |>
+    str_squish()
+}
+
+fips_lookup <- tidycensus::fips_codes |>
+  transmute(
+    state_abbr   = state,
+    county_clean = clean_county_name(county),
+    fips         = paste0(state_code, county_code)
+  ) |>
+  distinct(state_abbr, county_clean, .keep_all = TRUE)
+
+uspvdb_url <- "https://energy.usgs.gov/api/uspvdb/v1/projects"
+solar_raw <- fromJSON(content(GET(uspvdb_url), "text", encoding = "UTF-8")) |>
+  as_tibble() |>
+  clean_names()
+
+solar_county_year <- solar_raw |>
+  mutate(
+    state_abbr   = str_trim(p_state),
+    county_clean = clean_county_name(p_county),
+    year         = as.integer(p_year)
+  ) |>
+  left_join(fips_lookup, by = c("state_abbr", "county_clean")) |>
+  filter(!is.na(fips), !is.na(year), year >= 2010) |>
+  group_by(fips, year) |>
+  summarise(
+    new_solar_projects = n(),
+    new_solar_mw_ac    = sum(p_cap_ac, na.rm = TRUE),
+    new_solar_mw_dc    = sum(p_cap_dc, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+uswtdb_url <- "https://energy.usgs.gov/api/uswtdb/v1/turbines"
+wind_raw <- fromJSON(content(GET(uswtdb_url), "text", encoding = "UTF-8")) |>
+  as_tibble() |>
+  clean_names()
+
+wind_county_year <- wind_raw |>
+  mutate(
+    fips = clean_fips(t_fips),
+    year = as.integer(p_year)
+  ) |>
+  filter(!is.na(fips), !is.na(year), year >= 2010) |>
+  group_by(fips, year) |>
+  summarise(
+    new_wind_turbines = n(),
+    new_wind_mw       = sum(t_cap, na.rm = TRUE) / 1000,
+    .groups = "drop"
+  )
+
+years <- 2012:2023
+acs_vars <- c(
+  total_pop = "B01003_001"
+)
+
+community_panel <- map_dfr(years, function(yr) {
+  get_acs(
+    geography = "county",
+    variables = acs_vars,
+    year      = yr,
+    survey    = "acs5",
+    output    = "wide",
+    quiet     = TRUE
+  ) |> 
+    transmute(
+      fips        = clean_fips(GEOID),
+      county_name = NAME,
+      year        = yr,
+      total_pop   = total_popE
+    )
+})
+
+master_df <- community_panel |> 
+  left_join(solar_county_year, by = c("fips", "year")) |> 
+  left_join(wind_county_year, by = c("fips", "year")) |> 
+  arrange(fips, year) |> 
+  group_by(fips) |> 
+  mutate(
+    across(starts_with("new_"), ~ replace_na(.x, 0)),
+    cum_solar_mw    = cumsum(new_solar_mw_ac),
+    cum_wind_mw     = cumsum(new_wind_mw),
+    baseline_pop    = first(total_pop),
+    small_community = if_else(baseline_pop < 50000, 1, 0)
+  ) |> 
+  ungroup() |> 
+  mutate(
+    state_fips = str_sub(fips, 1, 2),
+    region = case_when(
+      state_fips %in% c("09", "23", "25", "33", "34", "36", "42", "44", "50") ~ "Northeast",
+      state_fips %in% c("17", "18", "19", "20", "26", "27", "29", "31", "38", "39", "46", "55") ~ "Midwest",
+      state_fips %in% c("01", "05", "10", "11", "12", "13", "21", "22", "24", "28", "37", "40", "45", "47", "48", "51", "54") ~ "South",
+      state_fips %in% c("02", "04", "06", "08", "15", "16", "30", "32", "35", "41", "49", "53", "56") ~ "West",
+      TRUE ~ NA_character_
+    )
+  ) |> 
+  select(-state_fips)
+```
+
+In the past two decades, the US has expanded its wind power capacity about 14-fold, and its solar capacity more than 600-fold. Together, these clean energy sources currently make up 19% of all electricity production in the US. We are currently in the midst of seeing how that type of energy production affects the economy. Knowing how these large construction projects influence the small communities they tend to be built near can help municipalities and government officials understand what they are really doing for the community when they approve them. This study aims to answer the following question:
+
+Do small U.S. counties that host utility-scale solar or wind construction projects experience measurable gains in population compared to similar low-population counties without these major builds?
+
+Any project that produces more than 20 Megawatts annually is considered utility-scale. This takes around 5-7 windmills or 100-140 acres of solar panels. For this study, we will only be looking at counties in the continental US that had a population of less than 50,000 in 2012.
+
+This analysis combines four publicly available federal datasets, originally found on Data Is Plural (https://www.data-is-plural.com/archive/) merged at the county-year level from 2012 to 2023. Utility-scale solar and wind facility locations, commercial operation years, and nameplate capacities ($\ge 20\text{ MW}$) were obtained from the U.S. Geological Survey's **U.S. Photovoltaic Database (USPVDB)** ([eerscmap.usgs.gov/uspvdb](https://eerscmap.usgs.gov/uspvdb/)) and **U.S. Wind Turbine Database (USWTDB)** ([eerscmap.usgs.gov/uswtdb](https://eerscmap.usgs.gov/uswtdb/)). Annual county-level population estimates were retrieved from the **U.S. Census Bureau Population Estimates Program (PEP)** ([census.gov/programs-surveys/popest.html](https://www.census.gov/programs-surveys/popest.html)).
+
+Before we look at the effects of these construction projects, we need to first look at how much small communities are growing in general, regardless of clean energy construction.
+```{r, warning=FALSE, message=FALSE}
+
+baseline_growth <- master_df |>
+  filter(small_community == 1, !is.na(region)) |>
+  arrange(fips, year) |>
+  group_by(fips, county_name, region) |>
+  summarise(
+    annual_growth_pct = ((last(total_pop) / first(total_pop))^(1 / (max(year) - min(year))) - 1) * 100,
+    .groups = "drop"
+  )
+
+ggplot(baseline_growth, aes(x = region, y = annual_growth_pct, fill = region)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray40") +
+  geom_jitter(width = 0.2, alpha = 0.2, size = 1.2, color = "gray30") +
+  geom_boxplot(alpha = 0.75, outlier.shape = NA, width = 0.5) +
+  coord_cartesian(ylim = c(-4, 4))+
+  labs(
+    title = "Annualized Population Growth in Small U.S. Counties (2012–2023)",
+    x = "U.S. Census Region",
+    y = "Annualized Population Growth Rate (%)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+```
+
+```{r, warning=FALSE, message=FALSE}
+regional_rows <- baseline_growth |>
+  group_by(region) |>
+  summarise(
+    n = n(),
+    mean_growth = mean(annual_growth_pct, na.rm = TRUE),
+    median_growth = median(annual_growth_pct, na.rm = TRUE),
+    iqr_growth = IQR(annual_growth_pct, na.rm = TRUE),
+    pct_positive = mean(annual_growth_pct > 0, na.rm = TRUE) * 100,
+    .groups = "drop"
+  )
+
+national_row <- baseline_growth |>
+  summarise(
+    region = "National Total",
+    n = n(),
+    mean_growth = mean(annual_growth_pct, na.rm = TRUE),
+    median_growth = median(annual_growth_pct, na.rm = TRUE),
+    iqr_growth = IQR(annual_growth_pct, na.rm = TRUE),
+    pct_positive = mean(annual_growth_pct > 0, na.rm = TRUE) * 100
+  )
+
+table_1_data <- bind_rows(regional_rows, national_row)
+
+table_1_data |>
+  gt() |>
+  tab_header(
+    title = "Annualized Population Growth in Small U.S. Counties (2012–2023)",
+    subtitle = "Counties with 2012 population under 50,000, by U.S. Census Region"
+  ) |>
+  cols_label(
+    region = "Census Region",
+    n = "Counties (n)",
+    mean_growth = "Mean Growth (%)",
+    median_growth = "Median Growth (%)",
+    iqr_growth = "Interquartile Range (%)",
+    pct_positive = "Portion of counties with positive growth (%)"
+  ) |>
+  fmt_number(columns = n, decimals = 0) |>
+  fmt_number(columns = c(mean_growth, median_growth, iqr_growth), decimals = 2) |>
+  fmt_number(columns = pct_positive, decimals = 1) |>
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(rows = region == "National Total")
+  )
+```
+
+Most small counties in the US are not experiencing much growth. The majority of the western region is seeing higher population growth, however it only includes 13.9% of all small US counties. It is interesting, however, that it has most the variety, even above the South, which has the highest count of small counties. While the south has the greatest portion of growing counties, it also seems to have just as many shrinking counties as the Midwest. 
+
+
+Now lets just look at project-only counties and see if they correlate with growth.
+```{r, warning=FALSE, message=FALSE}
+sec3_data |>
+  filter(group != "No Projects") |>
+  ggplot(aes(x = pop_3yr_pct, y = added_mw, color = group)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray40") +
+  geom_point(alpha = 0.75, size = 2) +
+  scale_color_manual(
+    values = c("Solar" = "#0099FF", "Wind" = "#E69F00", "Both" = "#B2182B"),
+    name = "Project Type"
+  ) +
+  labs(
+    title = "Project Capacity vs. 3-Year Population Growth in Small Counties",
+    x = "3-Year Population Growth Rate (%)",
+    y = "Added Capacity (MW)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "top")
+```
+
+There is an extreme lack of correlation between megawattage and growth rates. This graph does make it clear, however that most of these projects fall beneath the 500MW range. Even projects that go above that don't seem to offer any extra growth.
+
+Now as we look at the growth of project vs non-project counties, we are going to measure population change across a 3-year window, spanning from one year before a project comes online to two years after. That way, we can capture a pre-contstruction baseline and measure growth after the temporary construction boom settles. Since non-project counties don't have a specific construction year, their values represent the average of all rolling 3-year population growth windows between 2013 and 2021.
+
+```{r, warning=FALSE, message=FALSE}
+panel_windows <- master_df |>
+  filter(small_community == 1, !is.na(region)) |>
+  arrange(fips, year) |>
+  group_by(fips, county_name, region) |>
+  mutate(
+    pop_3yr_pct = (lead(total_pop, 2) - lag(total_pop, 1)) / lag(total_pop, 1) * 100
+  ) |>
+  ungroup()
+
+project_counties <- panel_windows |>
+  filter(year >= 2013, year <= 2021, new_solar_mw_ac >= 20 | new_wind_mw >= 20) |>
+  arrange(fips, year) |>
+  group_by(fips, county_name, region) |>
+  summarise(
+    has_solar = any(new_solar_mw_ac >= 20),
+    has_wind = any(new_wind_mw >= 20),
+    group = case_when(
+      has_solar & has_wind ~ "Both",
+      has_solar ~ "Solar",
+      TRUE ~ "Wind"
+    ),
+    build_year = first(year),
+    added_mw = sum(
+      if_else(new_solar_mw_ac >= 20, new_solar_mw_ac, 0) +
+      if_else(new_wind_mw >= 20, new_wind_mw, 0)
+    ),
+    pop_3yr_pct = first(pop_3yr_pct),
+    .groups = "drop"
+  ) |>
+  select(fips, county_name, region, group, build_year, added_mw, pop_3yr_pct)
+
+non_project_counties <- panel_windows |>
+  filter(!(fips %in% project_counties$fips), year >= 2013, year <= 2021) |>
+  group_by(fips, county_name, region) |>
+  summarise(
+    group = "No Projects",
+    build_year = NA_integer_,
+    added_mw = 0,
+    pop_3yr_pct = mean(pop_3yr_pct, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+sec3_data <- bind_rows(project_counties, non_project_counties) |>
+  mutate(group = factor(group, levels = c("Solar", "Wind", "Both", "No Projects")))
+
+ggplot(sec3_data, aes(x = region, y = pop_3yr_pct, fill = group)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray40") +
+  geom_boxplot(
+    alpha = 0.8,
+    outlier.alpha = 0.25,
+    position = position_dodge(width = 0.8, preserve = "single")
+  ) +
+  coord_cartesian(ylim = c(-10, 15)) +
+  scale_fill_manual(values = c(
+    "Wind" = "#E69F00",
+    "Solar" = "#0072B2",
+    "Both" = "#B2182B",
+    "No Projects" = "#999999"
+  )) +
+  labs(
+    title = "3-Year Post-Construction Population Growth in Small U.S. Counties",
+    subtitle = "Comparing >= 20 MW builds (t-1 to t+2) vs. non-project counties (2013–2021)",
+    x = "U.S. Census Region",
+    y = "3-Year Population Growth Rate (%)",
+    fill = ""
+  ) +
+  theme_minimal() +
+  theme(legend.position = "top")
+```
+
+
+```{r}
+#| warning: false
+#| message: false
+
+table_2_data <- sec3_data |>
+  group_by(region, group) |>
+  summarise(
+    n = n(),
+    total_mw = if_else(first(group) == "No Projects", NA_real_, sum(added_mw, na.rm = TRUE)),
+    mean_pop = mean(pop_3yr_pct, na.rm = TRUE),
+    median_pop = median(pop_3yr_pct, na.rm = TRUE),
+    iqr_pop = IQR(pop_3yr_pct, na.rm = TRUE),
+    pct_positive = mean(pop_3yr_pct > 0, na.rm = TRUE) * 100,
+    .groups = "drop"
+  )
+
+make_region_table <- function(reg_name) {
+  table_2_data |>
+    filter(region == reg_name) |>
+    select(-region) |>
+    gt() |>
+    tab_header(
+      title = paste(reg_name, "Region — 3-Year Post-Construction Population Growth"),
+      subtitle = "Counties < 50,000 baseline pop; >= 20 MW builds (t-1 to t+2) vs. non-project average"
+    ) |>
+    cols_label(
+      group = "Project Type",
+      n = "Counties (n)",
+      total_mw = "Total Capacity (MW)",
+      mean_pop = "Mean Growth (%)",
+      median_pop = "Median Growth (%)",
+      iqr_pop = "Interquartile Range (%)",
+      pct_positive = "Portion of counties with positive growth (%)"
+    ) |>
+    fmt_number(columns = c(n, total_mw), decimals = 0) |>
+    fmt_number(columns = c(mean_pop, median_pop, iqr_pop), decimals = 2) |>
+    fmt_number(columns = pct_positive, decimals = 1) |>
+    sub_missing(columns = total_mw, missing_text = "—") |>
+    tab_style(
+      style = cell_text(weight = "bold"),
+      locations = cells_body(rows = group == "No Projects")
+    )
+}
+
+htmltools::tagList(
+  purrr::map(c("Midwest", "Northeast", "South", "West"), make_region_table)
+)
+```
+
+
+Although the Northeast had the fewest counties overall, it is significant that the only counties that grew had no projects, and the few counties that did have projects only shrank. That behavior is very unlinke the Midwest, where a large amount of counties with projects did experience some growth. That growth however was not enough to offset the shrinkage.
+
+The South region had by far the most megawattage worth of projects, but their growth still didn't do as well as the West. Despite large portions of counties with positive growth, that positive growth was not enough to bring the regions averages into the positive.
+
+It's really hard to say that these construction projects were helping small counties grow. In the case of the West, which has seen the most growth, it isn't seeing substantial extra growth in counties with projects any more than its counties without them. The megawattage installed in the other regions didn't seem to give them much of a push, either. 
+
+map
+```{r}
+#| warning: false
+#| message: false
+#| fig-width: 11
+#| fig-height: 7.5
+#| out-width: "100%"
+#| column: page
+
+library(tigris)
+library(sf)
+
+options(tigris_use_cache = TRUE)
+
+county_growth_map <- master_df |>
+  filter(small_community == 1, !is.na(region)) |>
+  group_by(fips, county_name) |>
+  summarise(
+    pop_growth_12_23 = if_else(
+      any(year == 2012) & any(year == 2023),
+      (total_pop[year == 2023][1] - total_pop[year == 2012][1]) / total_pop[year == 2012][1] * 100,
+      NA_real_
+    ),
+    .groups = "drop"
+  )
+
+project_types <- master_df |>
+  filter(small_community == 1, !is.na(region), year >= 2013, year <= 2021) |>
+  group_by(fips) |>
+  summarise(
+    has_solar = any(new_solar_mw_ac >= 20, na.rm = TRUE),
+    has_wind  = any(new_wind_mw >= 20, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  filter(has_solar | has_wind) |>
+  mutate(
+    type = case_when(
+      has_solar & has_wind ~ "Both",
+      has_solar ~ "Solar",
+      TRUE ~ "Wind"
+    )
+  ) |>
+  select(fips, type)
+
+non_conus <- c("02", "15", "60", "66", "69", "72", "78")
+
+us_counties <- counties(cb = TRUE, resolution = "20m", year = 2022) |>
+  filter(!STATEFP %in% non_conus) |>
+  st_transform(5070) |>
+  left_join(county_growth_map, by = c("GEOID" = "fips"))
+
+small_counties_sf <- us_counties |>
+  filter(!is.na(pop_growth_12_23))
+
+us_states <- states(cb = TRUE, resolution = "20m", year = 2022) |>
+  filter(!STATEFP %in% non_conus) |>
+  st_transform(5070)
+
+project_counties_sf <- small_counties_sf |>
+  inner_join(project_types, by = c("GEOID" = "fips"))
+
+ggplot() +
+  geom_sf(
+    data = us_counties,
+    aes(fill = pmax(pmin(pop_growth_12_23, 25), -20)),
+    color = NA
+  ) +
+  geom_sf(
+    data = small_counties_sf,
+    fill = NA,
+    color = "gray78",
+    linewidth = 0.08
+  ) +
+  geom_sf(data = us_states, fill = NA, color = "gray40", linewidth = 0.35) +
+  geom_sf(
+    data = project_counties_sf,
+    aes(color = type),
+    fill = NA,
+    linewidth = 0.7
+  ) +
+  coord_sf(expand = FALSE) +
+  scale_fill_gradient2(
+    low = "#7B52AB",
+    mid = "#F5F5F5",
+    high = "#2E8B57",
+    midpoint = 0,
+    na.value = "#FFFFFF",
+    name = "2012–2023 Pop Growth (%)"
+  ) +
+  scale_color_manual(
+    values = c("Solar" = "#0099FF", "Wind" = "#E69F00", "Both" = "#B2182B"),
+    name = ""
+  ) +
+  guides(
+    color = guide_legend(override.aes = list(fill = NA, linewidth = 1.4))
+  ) +
+  labs(
+    title = "Clean Energy Construction & Population Change in Small U.S. Counties",
+    subtitle = "Counties < 50,000 baseline pop outlined; colored borders indicate >= 20 MW builds (2013–2021)",
+    caption = "Sources: USGS USPVDB & USWTDB; U.S. Census ACS"
+  ) +
+  theme_void() +
+  theme(
+    legend.position = "bottom",
+    legend.box = "horizontal",
+    plot.margin = margin(5, 5, 5, 5),
+    plot.title.position = "plot",
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 10, color = "gray30")
+  )
+```
+
+While this map doesn't account for the timing of construction, it's not limited by having to group together an entire region. It offers us a better visual of the direction that small populations are going overall along with the types of projects that are present. 
+
+From this map, clean energy construction does not seem to drive population gains. Instead, population growth really follows broader regional migration patterns regardless of energy builds. Ultimately, the map reinforces that utility-scale solar and wind projects alone do not reverse rural population loss or reliably spark demographic growth.
+
+In conclusion, it is clear that the populations of small U.S. counties do not noticeably react to the construction of utility-scale clean energy projects, regardless of project size or technology type. Because these facilities rely largely on temporary traveling construction crews and require very few permanent on-site workers once operational, they do not generate the kind of sustained job influx needed to attract new residents. While population growth isn't their primary purpose, it is an important lesson for local authorities and county planners that approving a major wind or solar build will not reverse population decline. Instead, municipalities should evaluate and negotiate these projects for what they actually deliver, such as local property tax revenue, landowner lease income, and funds for schools or infrastructure, rather than viewing them as a growth opportunity.
+
+
