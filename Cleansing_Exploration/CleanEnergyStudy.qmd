@@ -135,7 +135,7 @@ Do small U.S. counties that host utility-scale solar or wind construction projec
 
 Any project that produces more than 20 Megawatts annually is considered utility-scale. This takes around 5-7 windmills or 100-140 acres of solar panels. For this study, we will only be looking at counties in the continental US that had a population of less than 50,000 in 2012.
 
-This analysis combines four publicly available federal datasets, originally found on Data Is Plural (https://www.data-is-plural.com/archive/) merged at the county-year level from 2012 to 2023. Utility-scale solar and wind facility locations, commercial operation years, and nameplate capacities ($\ge 20\text{ MW}$) were obtained from the U.S. Geological Survey's **U.S. Photovoltaic Database (USPVDB)** ([eerscmap.usgs.gov/uspvdb](https://eerscmap.usgs.gov/uspvdb/)) and **U.S. Wind Turbine Database (USWTDB)** ([eerscmap.usgs.gov/uswtdb](https://eerscmap.usgs.gov/uswtdb/)). Annual county-level population estimates were retrieved from the **U.S. Census Bureau Population Estimates Program (PEP)** ([census.gov/programs-surveys/popest.html](https://www.census.gov/programs-surveys/popest.html)).
+This analysis combines three publicly available federal datasets, originally found on Data Is Plural (https://www.data-is-plural.com/archive/) merged at the county-year level from 2012 to 2023. Utility-scale solar and wind facility locations, commercial operation years, and nameplate capacities ($\ge 20\text{ MW}$) were obtained from the U.S. Geological Survey's **U.S. Photovoltaic Database (USPVDB)** ([eerscmap.usgs.gov/uspvdb](https://eerscmap.usgs.gov/uspvdb/)) and **U.S. Wind Turbine Database (USWTDB)** ([eerscmap.usgs.gov/uswtdb](https://eerscmap.usgs.gov/uswtdb/)). Annual county-level population estimates were retrieved from the **U.S. Census Bureau Population Estimates Program (PEP)** ([census.gov/programs-surveys/popest.html](https://www.census.gov/programs-surveys/popest.html)).
 
 Before we look at the effects of these construction projects, we need to first look at how much small communities are growing in general, regardless of clean energy construction.
 ```{r, warning=FALSE, message=FALSE}
@@ -216,29 +216,6 @@ Most small counties in the US are not experiencing much growth. The majority of 
 
 Now lets just look at project-only counties and see if they correlate with growth.
 ```{r, warning=FALSE, message=FALSE}
-sec3_data |>
-  filter(group != "No Projects") |>
-  ggplot(aes(x = pop_3yr_pct, y = added_mw, color = group)) +
-  geom_vline(xintercept = 0, linetype = "dashed", color = "gray40") +
-  geom_point(alpha = 0.75, size = 2) +
-  scale_color_manual(
-    values = c("Solar" = "#0099FF", "Wind" = "#E69F00", "Both" = "#B2182B"),
-    name = "Project Type"
-  ) +
-  labs(
-    title = "Project Capacity vs. 3-Year Population Growth in Small Counties",
-    x = "3-Year Population Growth Rate (%)",
-    y = "Added Capacity (MW)"
-  ) +
-  theme_minimal() +
-  theme(legend.position = "top")
-```
-
-There is an extreme lack of correlation between megawattage and growth rates. This graph does make it clear, however that most of these projects fall beneath the 500MW range. Even projects that go above that don't seem to offer any extra growth.
-
-Now as we look at the growth of project vs non-project counties, we are going to measure population change across a 3-year window, spanning from one year before a project comes online to two years after. That way, we can capture a pre-contstruction baseline and measure growth after the temporary construction boom settles. Since non-project counties don't have a specific construction year, their values represent the average of all rolling 3-year population growth windows between 2013 and 2021.
-
-```{r, warning=FALSE, message=FALSE}
 panel_windows <- master_df |>
   filter(small_community == 1, !is.na(region)) |>
   arrange(fips, year) |>
@@ -283,6 +260,30 @@ non_project_counties <- panel_windows |>
 
 sec3_data <- bind_rows(project_counties, non_project_counties) |>
   mutate(group = factor(group, levels = c("Solar", "Wind", "Both", "No Projects")))
+
+sec3_data |>
+  filter(group != "No Projects") |>
+  ggplot(aes(x = pop_3yr_pct, y = added_mw, color = group)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray40") +
+  geom_point(alpha = 0.75, size = 2) +
+  scale_color_manual(
+    values = c("Solar" = "#0099FF", "Wind" = "#E69F00", "Both" = "#B2182B"),
+    name = "Project Type"
+  ) +
+  labs(
+    title = "Project Capacity vs. 3-Year Population Growth in Small Counties",
+    x = "3-Year Population Growth Rate (%)",
+    y = "Added Capacity (MW)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "top")
+```
+
+There is an extreme lack of correlation between megawattage and growth rates. This graph does make it clear, however that most of these projects fall beneath the 500MW range. Even projects that go above that don't seem to offer any extra growth.
+
+Now as we look at the growth of project vs non-project counties, we are going to measure population change across a 3-year window, spanning from one year before a project comes online to two years after. That way, we can capture a pre-contstruction baseline and measure growth after the temporary construction boom settles. Since non-project counties don't have a specific construction year, their values represent the average of all rolling 3-year population growth windows between 2013 and 2021.
+
+```{r, warning=FALSE, message=FALSE}
 
 ggplot(sec3_data, aes(x = region, y = pop_3yr_pct, fill = group)) +
   geom_hline(yintercept = 0, linetype = "dashed", color = "gray40") +
@@ -366,7 +367,6 @@ The South region had by far the most megawattage worth of projects, but their gr
 
 It's really hard to say that these construction projects were helping small counties grow. In the case of the West, which has seen the most growth, it isn't seeing substantial extra growth in counties with projects any more than its counties without them. The megawattage installed in the other regions didn't seem to give them much of a push, either. 
 
-map
 ```{r}
 #| warning: false
 #| message: false
