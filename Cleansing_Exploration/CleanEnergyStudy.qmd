@@ -1,10 +1,11 @@
 ---
 title: "Do Clean Energy Construction Projects help Small US Communities Grow?"
+code-fold: true
 format:
   html:
     self-contained: true
     embed-resources: true
-editor_options: 
+editor_options:
   chunk_output_type: console
 execute:
   error: true
